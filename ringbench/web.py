@@ -2,6 +2,7 @@
 from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore
+import json
 
 from flask import Blueprint, Flask, Response, current_app, g, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
@@ -9,13 +10,14 @@ from werkzeug.exceptions import HTTPException
 from . import archive
 from .report import PRODUCT_NAMES, product_ids
 from .demos import choices, make_demo
-from .detector_io import array_bytes, bounded_bytes, json_bytes, upload_capture
+from .detector_io import array_bytes, bounded_bytes, json_bytes, read_array, upload_capture
 from .errors import WorkbenchError
 from .integrity import check_integrity
 from .masks import read_imported_mask
 from .store import Store
-from .values import MAX_BODY, MAX_IMAGE_BODY, filename, integer, mapping, number, optional_ordered, selection
+from .values import MAX_BODY, MAX_IMAGE_BODY, filename, integer, items, label, mapping, number, optional_ordered, selection
 from .workbench import Workbench
+from . import certificate as phase_certificate
 
 assets = Path(__file__).resolve().parent.parent / "static"
 api = Blueprint("ringbench_api", __name__, url_prefix="/api")
@@ -516,6 +518,81 @@ def geometric_correction(pid):
         return output_file(pid, "geometry-flags", "csv", result.csv(), "text/csv")
     name = selection_output.split(".")[0]
     return output_file(pid, f"geometry-{name}", "npy", result.matrix(name), DOWNLOAD)
+
+
+@api.get("/projects/<pid>/phase-certificate")
+def get_phase_certificate(pid):
+    project, certificate = workbench().certificate(pid)
+    return jsonify(
+        revision=project.revision,
+        certificate=certificate,
+        adopted=None if certificate is None else certificate.get("adopted_partition"),
+    )
+
+
+@api.post("/projects/<pid>/phase-certificate/build")
+def build_phase_certificate(pid):
+    body = json_content()
+    saved, certificate = workbench().build_certificate(pid, evolution(body), body)
+    return jsonify(project=saved.document(), certificate=certificate), 201
+
+
+def _upload_array(field):
+    source = src_file(field)
+    raw = bounded_bytes(source.stream, MAX_IMAGE_BODY)
+    return read_array(raw), source.filename
+
+
+@api.post("/projects/<pid>/phase-certificate/stop")
+def verify_phase_certificate_stop(pid):
+    body = json_content() if request.is_json else None
+    rev = evolution(request.form if not request.is_json else body)
+    first, name_first = _upload_array("stop_first")
+    second, name_second = _upload_array("stop_second")
+    saved, certificate = workbench().verify_certificate_stop(pid, rev, first, second)
+    return jsonify(
+        project=saved.document(),
+        certificate={**certificate, "stop": {**certificate["stop"],
+                                            "source_names": [name_first, name_second]}},
+    ), 201
+
+
+@api.post("/projects/<pid>/phase-certificate/receipt")
+def evaluate_phase_certificate_receipt(pid):
+    meta = json_content() if request.is_json else None
+    if meta is None:
+        parsed = mapping(json.loads(request.form.get("metadata", "null") or "{}"), "回件工卡")
+    else:
+        parsed = meta
+    rev = evolution(parsed)
+    darkfield, df_name = _upload_array("darkfield")
+    dark, dk_name = _upload_array("dark")
+    flat, fl_name = _upload_array("flat")
+    payload = {
+        "workpiece": label(parsed.get("workpiece"), "试片标识", 80),
+        "receipt": label(parsed.get("receipt"), "接件编号", 80),
+        "sites": items(parsed.get("sites"), "回件足迹原格", minimum=1, maximum=8),
+        "setup_xyxy": [
+            number(parsed["origin_setup_xyxy"][i], f"装台坐标 {i}", -10 ** 6, 10 ** 6)
+            for i in range(4)
+        ],
+        "offset_xy": [
+            number(parsed["separate_measured_stage_offset_xy"][i], f"实测台偏移 {i}", -10 ** 6, 10 ** 6)
+            for i in range(2)
+        ],
+        "darkfield": darkfield, "dark": dark, "flat": flat,
+        "digests": [
+            phase_certificate.digest_array(darkfield),
+            phase_certificate.digest_array(dark),
+            phase_certificate.digest_array(flat),
+        ],
+    }
+    saved, certificate = workbench().evaluate_certificate_receipt(pid, rev, payload)
+    result = next(item for item in certificate["receipts"] if item["receipt"] == payload["receipt"])
+    result = {**result, "source_names": [df_name, dk_name, fl_name]}
+    return jsonify(
+        project=saved.document(), certificate=certificate, receipt=result,
+    ), 201
 
 
 def create_app(data_dir):

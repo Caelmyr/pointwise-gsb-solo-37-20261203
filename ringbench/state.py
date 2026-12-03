@@ -1,6 +1,7 @@
 """Typed persisted workspace settings and coordinate-bound annotations."""
 from dataclasses import asdict, dataclass
 
+from .certificate import read_certificate
 from .errors import WorkbenchError
 from .geometry import Arc, Geometry, RADIAL_UNITS, ring_marks
 from .masks import mask_layers
@@ -14,7 +15,7 @@ STRETCHES = ("linear", "sqrt", "asinh")
 VIEWS = (
     "detector", "profile", "azimuth", "cake", "line", "spots", "difference",
     "inspection", "stability", "correction", "comparison", "harmonics", "trace", "area",
-    "contours", "vectors", "coverage", "geo_response",
+    "contours", "vectors", "coverage", "geo_response", "phase_certificate",
 )
 
 
@@ -229,6 +230,7 @@ def default_state(width, height):
         "difference": asdict(DifferenceSettings()),
         "active_frame": None,
         "active_view": "detector",
+        "phase_certificate": None,
     }
 
 
@@ -255,6 +257,7 @@ def read_state(value, width, height, ids):
     active_frame = v.get("active_frame")
     if active_frame not in ids:
         raise WorkbenchError("工程当前图像不在已保存的探测器帧列表中。")
+    certificate = read_certificate(v.get("phase_certificate"), ids)
     return {
         "geometry": g.document(),
         "display": asdict(display),
@@ -270,4 +273,5 @@ def read_state(value, width, height, ids):
         "difference": asdict(difference),
         "active_frame": active_frame,
         "active_view": selection(v.get("active_view", "detector"), VIEWS, "工作视图"),
+        "phase_certificate": certificate,
     }

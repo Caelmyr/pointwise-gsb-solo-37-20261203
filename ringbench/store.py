@@ -307,6 +307,13 @@ class Store:
             removing = project.select(fid)
             if len(project.frames) == 1:
                 raise WorkbenchError("工程需要保留至少一个探测器帧。")
+            certificate = project.state.get("phase_certificate")
+            if certificate is not None:
+                referenced = {frame["frame_id"] for frame in certificate.get("frames", [])}
+                if removing.id in referenced:
+                    raise WorkbenchError(
+                        "该原帧是暗场分区证书的采用依据，不能移除；请先重建或作废证书。"
+                    )
             con.execute("DELETE FROM frames WHERE id = ? AND project_id = ?", (removing.id, pid))
             surviving = [frame.id for frame in project.frames if frame.id != removing.id]
             state = dict(project.state)
@@ -345,6 +352,15 @@ class Store:
                     raise WorkbenchError("工作区已达到数据容量。", status=409)
             con.execute("UPDATE projects SET imported_mask = ? WHERE id = ?", (payload, pid))
             self._save_project(con, project)
+            return self._project(con, pid)
+
+    def save_certificate(self, pid, expected, certificate):
+        with self.connection(write=True) as con:
+            project = self._project(con, pid)
+            self._require_revision(project, expected)
+            state = dict(project.state, phase_certificate=certificate)
+            new_state = read_state(state, project.width, project.height, project.frame_ids)
+            self._save_project(con, project, state=new_state)
             return self._project(con, pid)
 
     def delete(self, pid, expected):
@@ -417,4 +433,19 @@ def _remap_frames(state, original_ids, new_ids):
         raise WorkbenchError("原工程参考帧与归档不符。")
     diff["reference"] = frame_map.get(reference)
     v["difference"] = diff
+    certificate = v.get("phase_certificate")
+    if certificate is not None:
+        certificate = json.loads(json.dumps(certificate, ensure_ascii=False))
+        for frame in certificate.get("frames", []):
+            old_id = frame.get("frame_id")
+            if old_id not in frame_map:
+                raise WorkbenchError("归档证书引用的原帧与归档不符。")
+            frame["frame_id"] = frame_map[old_id]
+        for observation in certificate.get("observations", []):
+            old_id = observation.get("frame_id")
+            if old_id is not None and old_id not in frame_map:
+                raise WorkbenchError("归档证书观测引用的原帧与归档不符。")
+            if old_id is not None:
+                observation["frame_id"] = frame_map[old_id]
+        v["phase_certificate"] = certificate
     return v

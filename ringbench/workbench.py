@@ -10,6 +10,7 @@ from .detector_io import array_bytes, finite_summary
 from .difference import compare
 from .distances import fit_distances
 from .errors import Changed, WorkbenchError
+from . import certificate as phase_certificate
 from .geometric_response import GeometricResponseSpec, geometric_response
 from .geometry import Geometry, fit_circle, reference_distance, reference_rings
 from .imaging import (
@@ -422,3 +423,56 @@ class Workbench:
         project, _ = self._version(pid, None, rev)
         current = Geometry.read(project.state["geometry"], project.width, project.height)
         return fit_distances(current, settings)
+
+    def _certificate_bundle(self, pid, rev, roles):
+        project = self._version(pid, None, rev)[0]
+        frames, arrays, digests = {}, {}, {}
+        for role, fid in roles.items():
+            frame = project.select(fid)
+            snapshot = self.store.snapshot(pid, fid, project.revision)
+            frames[fid] = frame
+            arrays[fid] = snapshot.counts
+            digests[fid] = frame.metadata["digest"]
+        return project, phase_certificate.FrameBundle(frames, arrays, digests)
+
+    def build_certificate(self, pid, rev, body):
+        spec = phase_certificate.read_build_spec(body)
+        project, bundle = self._certificate_bundle(pid, rev, spec["frame_roles"])
+        certificate = phase_certificate.build_certificate(spec, bundle)
+        saved = self.store.save_certificate(pid, project.revision, certificate)
+        return saved, certificate
+
+    def certificate(self, pid):
+        project = self.store.project(pid)
+        return project, project.state.get("phase_certificate")
+
+    def verify_certificate_stop(self, pid, rev, first, second):
+        project = self.store.project(pid)
+        certificate = project.state.get("phase_certificate")
+        if certificate is None:
+            raise WorkbenchError("请先开出暗场分区证书，再核接件头开口。")
+        if project.revision != rev:
+            raise Changed(project.revision)
+        digests = [
+            phase_certificate.digest_array(first), phase_certificate.digest_array(second),
+        ]
+        certificate = phase_certificate.verify_stop(certificate, first, second, digests)
+        saved = self.store.save_certificate(pid, project.revision, certificate)
+        return saved, certificate
+
+    def evaluate_certificate_receipt(self, pid, rev, payload):
+        project = self.store.project(pid)
+        certificate = project.state.get("phase_certificate")
+        if certificate is None:
+            raise WorkbenchError("请先开出暗场分区证书，再处理独立回件。")
+        if project.revision != rev:
+            raise Changed(project.revision)
+        certificate = phase_certificate.evaluate_receipt(
+            certificate,
+            workpiece=payload["workpiece"], receipt=payload["receipt"],
+            sites=payload["sites"], setup_xyxy=payload["setup_xyxy"],
+            offset_xy=payload["offset_xy"], darkfield=payload["darkfield"],
+            dark=payload["dark"], flat=payload["flat"], digests=payload["digests"],
+        )
+        saved = self.store.save_certificate(pid, project.revision, certificate)
+        return saved, certificate

@@ -6,6 +6,7 @@ import {curveTools, cakeTools, differenceTools, spotTools} from "./views.js";
 import {inspectionTools, repeatTools, responseTools} from "./tools.js";
 import {areaTools, comparisonTools, contourTools, coverageTools, geometricTools, harmonicTools,
   traceTools, vectorTools} from "./advanced.js";
+import {certificateTools} from "./certificate.js";
 
 const panels = [
   ["detector", "探测器", detectorTools], ["profile", "径向积分", curveTools],
@@ -20,6 +21,7 @@ const additional = [
   ["area", "峰区面积", areaTools], ["contours", "等强线", contourTools],
   ["vectors", "散射向量", vectorTools], ["coverage", "环带覆盖", coverageTools],
   ["geo_response", "几何响应", geometricTools],
+  ["phase_certificate", "暗场证书", certificateTools],
 ];
 
 let project = null;
@@ -234,6 +236,10 @@ function render() {
     analysis: (path, data) => api(projectURL(path), {method: "POST", json: {
       frame: state.active_frame, revision: current.revision, ...data,
     }}),
+    apiUpload: async (path, formData, success) => {
+      const result = await own(() => api(projectURL(path), {method: "POST", body: formData}), success);
+      return result;
+    },
     stage: (config) => drawStage(ctx, config),
   };
   Promise.resolve(panel(ctx)).catch((error) => {
